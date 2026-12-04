@@ -23,6 +23,7 @@
 #include <atomic>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -64,13 +65,37 @@ void LogNoThrow(const std::shared_ptr<Logger>& logger, severity_level level, con
     }
 }
 
+// Literals only, so naming a status in a log line can never allocate (or throw).
+constexpr const char* StatusName(navy::Status status) noexcept {
+    switch (status) {
+    case navy::Status::Ok:
+        return "Ok";
+    case navy::Status::NotFound:
+        return "NotFound";
+    case navy::Status::Rejected:
+        return "Rejected";
+    case navy::Status::Retry:
+        return "Retry";
+    case navy::Status::DeviceError:
+        return "DeviceError";
+    case navy::Status::BadState:
+        return "BadState";
+    case navy::Status::ChecksumError:
+        return "ChecksumError";
+    }
+    return "Unknown";
+}
+
 // NotFound is the normal miss; anything else means the device or Navy itself failed, which must be visible.
-void LogIfLookupFailed(const std::shared_ptr<Logger>& logger, navy::Status status) noexcept {
-    if (status == navy::Status::Ok || status == navy::Status::NotFound) {
+void LogIfNavyOpFailed(const std::shared_ptr<Logger>& logger, const char* operation, navy::Status status) noexcept {
+    if (status == navy::Status::Ok || status == navy::Status::NotFound || status == navy::Status::Rejected) {
         return;
     }
-    LogNoThrow(logger, warning,
-               "lookup failed with Navy status " + std::to_string(static_cast<int>(status)) + "; treating as a miss");
+    try {
+        BOOST_LOG_SEV(*logger, warning) << "CacheLibSecondaryCache: " << operation << " failed with Navy status "
+                                        << StatusName(status);
+    } catch (...) {
+    }
 }
 
 facebook::cachelib::HashedKey ToHashedKey(const rocksdb::Slice& key) { return navy::makeHK(key.data(), key.size()); }
@@ -78,7 +103,8 @@ facebook::cachelib::HashedKey ToHashedKey(const rocksdb::Slice& key) { return na
 // Decodes the entry header and reconstructs the object through the helper.
 struct CreatedObject {
     rocksdb::Cache::ObjectPtr value = nullptr;
-    size_t charge = 0;
+    // In-memory size of the rebuilt object, which RocksDB charges to the primary cache; not the serialized size.
+    size_t objectSize = 0;
 };
 
 rocksdb::Status CreateObject(navy::BufferView entry, const rocksdb::Cache::CacheItemHelper* helper,
@@ -91,7 +117,7 @@ rocksdb::Status CreateObject(navy::BufferView entry, const rocksdb::Cache::Cache
     }
     return helper->create_cb(payload, static_cast<rocksdb::CompressionType>(header.compression),
                              static_cast<rocksdb::CacheTier>(header.tier), createContext, nullptr, &out.value,
-                             &out.charge);
+                             &out.objectSize);
 }
 
 // State shared between an asynchronous lookup and the Navy callback. The key
@@ -109,8 +135,8 @@ struct AsyncLookupState {
 class CacheLibResultHandle final : public rocksdb::SecondaryCacheResultHandle {
   public:
     // Ready handle (synchronous lookup).
-    CacheLibResultHandle(rocksdb::Cache::ObjectPtr value, size_t charge)
-        : m_ready(true), m_value(value), m_charge(charge) {}
+    CacheLibResultHandle(rocksdb::Cache::ObjectPtr value, size_t objectSize)
+        : m_ready(true), m_value(value), m_objectSize(objectSize) {}
 
     // Pending handle (asynchronous lookup).
     CacheLibResultHandle(std::shared_ptr<AsyncLookupState> state, const rocksdb::Cache::CacheItemHelper* helper,
@@ -139,7 +165,7 @@ class CacheLibResultHandle final : public rocksdb::SecondaryCacheResultHandle {
 
     rocksdb::Cache::ObjectPtr Value() noexcept override { return m_value; }
 
-    size_t Size() noexcept override { return m_charge; }
+    size_t Size() noexcept override { return m_objectSize; }
 
   private:
     // Runs create_cb on the waiting (RocksDB) thread rather than on a Navy
@@ -147,7 +173,7 @@ class CacheLibResultHandle final : public rocksdb::SecondaryCacheResultHandle {
     void Complete() noexcept {
         m_ready = true;
         if (m_state->status != navy::Status::Ok) {
-            LogIfLookupFailed(m_state->logger, m_state->status);
+            LogIfNavyOpFailed(m_state->logger, "lookup", m_state->status);
             m_state.reset();
             return;
         }
@@ -160,7 +186,7 @@ class CacheLibResultHandle final : public rocksdb::SecondaryCacheResultHandle {
         }
         if (s.ok()) {
             m_value = created.value;
-            m_charge = created.charge;
+            m_objectSize = created.objectSize;
         } else {
             LogNoThrow(m_state->logger, warning, "dropping entry that failed to deserialize: " + s.ToString());
             RemoveAsync();
@@ -173,14 +199,16 @@ class CacheLibResultHandle final : public rocksdb::SecondaryCacheResultHandle {
         try {
             auto state = m_state;
             const auto hk = navy::makeHK(state->key.data(), state->key.size());
-            m_navy->removeAsync(hk, [state](navy::Status, facebook::cachelib::HashedKey) {});
+            m_navy->removeAsync(hk, [state](navy::Status status, facebook::cachelib::HashedKey) {
+                LogIfNavyOpFailed(state->logger, "remove", status);
+            });
         } catch (...) {
         }
     }
 
     bool m_ready = false;
     rocksdb::Cache::ObjectPtr m_value = nullptr;
-    size_t m_charge = 0;
+    size_t m_objectSize = 0;
     std::shared_ptr<AsyncLookupState> m_state;
     const rocksdb::Cache::CacheItemHelper* m_helper = nullptr;
     rocksdb::Cache::CreateContext* m_createContext = nullptr;
@@ -191,7 +219,7 @@ folly::LogLevel ParseLogLevel(const std::string& level) {
     try {
         return folly::stringToLogLevel(level);
     } catch (const std::exception&) {
-        throw std::invalid_argument("CacheLibSecondaryCache: invalid cachelibLogLevel '" + level + "'");
+        throw std::invalid_argument(std::format("CacheLibSecondaryCache: invalid cachelibLogLevel '{}'", level));
     }
 }
 
@@ -366,7 +394,7 @@ class CacheLibSecondaryCache::Impl {
             navy::Buffer value;
             const auto status = m_navy->lookup(hk, value);
             if (status != navy::Status::Ok) {
-                LogIfLookupFailed(m_logger, status);
+                LogIfNavyOpFailed(m_logger, "lookup", status);
                 return nullptr;
             }
             CreatedObject created;
@@ -377,7 +405,7 @@ class CacheLibSecondaryCache::Impl {
                 return nullptr;
             }
             keptInSecCache = true;
-            return std::make_unique<CacheLibResultHandle>(created.value, created.charge);
+            return std::make_unique<CacheLibResultHandle>(created.value, created.objectSize);
         } catch (...) {
             LogNoThrow(m_logger, error, "lookup failed: " + CurrentExceptionToStatus().ToString());
             return nullptr;
@@ -437,7 +465,9 @@ class CacheLibSecondaryCache::Impl {
         const auto hk = navy::makeHK(key.data(), key.size());
         const navy::BufferView valueView(value.size(), reinterpret_cast<const uint8_t*>(value.data()));
         m_navy->insertAsync(hk, valueView,
-                            [buffer = std::move(entry).Release()](navy::Status, facebook::cachelib::HashedKey) mutable {
+                            [buffer = std::move(entry).Release(),
+                             logger = m_logger](navy::Status status, facebook::cachelib::HashedKey) mutable {
+                                LogIfNavyOpFailed(logger, "insert", status);
                                 buffer.reset();
                             });
     }
