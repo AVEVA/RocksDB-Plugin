@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 AVEVA
 
 #include "AVEVA/RocksDB/Plugin/Core/CacheLibSecondaryCache.hpp"
+#include "AVEVA/RocksDB/Plugin/Core/CacheLibEntry.hpp"
 
 #include <rocksdb/advanced_options.h>
 #include <rocksdb/slice.h>
@@ -82,15 +83,15 @@ struct CreatedObject {
 
 rocksdb::Status CreateObject(navy::BufferView entry, const rocksdb::Cache::CacheItemHelper* helper,
                              rocksdb::Cache::CreateContext* createContext, CreatedObject& out) {
-    if (entry.size() < CacheLibSecondaryCache::kEntryHeaderSize) {
-        return rocksdb::Status::Corruption("CacheLibSecondaryCache: entry too small");
+    EntryHeader header{};
+    rocksdb::Slice payload;
+    auto status = ParseEntry(entry.data(), entry.size(), header, payload);
+    if (!status.ok()) {
+        return status;
     }
-    const auto* bytes = entry.data();
-    const auto type = static_cast<rocksdb::CompressionType>(bytes[0]);
-    const auto source = static_cast<rocksdb::CacheTier>(bytes[1]);
-    const rocksdb::Slice payload(reinterpret_cast<const char*>(bytes + CacheLibSecondaryCache::kEntryHeaderSize),
-                                 entry.size() - CacheLibSecondaryCache::kEntryHeaderSize);
-    return helper->create_cb(payload, type, source, createContext, nullptr, &out.value, &out.charge);
+    return helper->create_cb(payload, static_cast<rocksdb::CompressionType>(header.compression),
+                             static_cast<rocksdb::CacheTier>(header.tier), createContext, nullptr, &out.value,
+                             &out.charge);
 }
 
 // State shared between an asynchronous lookup and the Navy callback. The key
@@ -306,8 +307,8 @@ class CacheLibSecondaryCache::Impl {
             if (dataSize == 0 || !Admissible(key, dataSize)) {
                 return rocksdb::Status::OK();
             }
-            auto entry = AllocateEntry(key, dataSize, rocksdb::kNoCompression, rocksdb::CacheTier::kVolatileTier);
-            auto s = helper->saveto_cb(obj, 0, dataSize, entry.payload);
+            PendingEntry entry(key, dataSize, rocksdb::kNoCompression, rocksdb::CacheTier::kVolatileTier);
+            auto s = helper->saveto_cb(obj, 0, dataSize, entry.Payload().data());
             if (!s.ok()) {
                 return s;
             }
@@ -324,8 +325,8 @@ class CacheLibSecondaryCache::Impl {
             if (saved.empty() || !Admissible(key, saved.size())) {
                 return rocksdb::Status::OK();
             }
-            auto entry = AllocateEntry(key, saved.size(), type, source);
-            std::memcpy(entry.payload, saved.data(), saved.size());
+            PendingEntry entry(key, saved.size(), type, source);
+            std::memcpy(entry.Payload().data(), saved.data(), saved.size());
             Schedule(std::move(entry));
             return rocksdb::Status::OK();
         } catch (...) {
@@ -412,13 +413,6 @@ class CacheLibSecondaryCache::Impl {
     const std::string& PrintableOptions() const noexcept { return m_printable; }
 
   private:
-    struct Entry {
-        std::unique_ptr<char[]> buffer;
-        size_t keySize = 0;
-        size_t valueSize = 0;
-        char* payload = nullptr;
-    };
-
     void Open(const navy::NavyConfig& config) {
         m_navy = facebook::cachelib::createNavyCache(config, {}, {}, /*truncate*/ true, nullptr,
                                                      /*itemDestructorEnabled*/ false);
@@ -426,7 +420,7 @@ class CacheLibSecondaryCache::Impl {
     }
 
     bool Admissible(const rocksdb::Slice& key, size_t dataSize) {
-        if (key.size() > kMaxKeySize || dataSize + kEntryHeaderSize + key.size() > m_maxEntrySize) {
+        if (key.size() > kMaxKeySize || PendingEntry::EncodedSize(key.size(), dataSize) > m_maxEntrySize) {
             return false;
         }
         // The primary evicts blocks that were promoted from this cache; they
@@ -434,29 +428,16 @@ class CacheLibSecondaryCache::Impl {
         return !m_navy->couldExist(ToHashedKey(key));
     }
 
-    static Entry AllocateEntry(const rocksdb::Slice& key, size_t dataSize, rocksdb::CompressionType type,
-                               rocksdb::CacheTier source) {
-        Entry entry;
-        entry.keySize = key.size();
-        entry.valueSize = kEntryHeaderSize + dataSize;
-        entry.buffer = std::make_unique_for_overwrite<char[]>(entry.keySize + entry.valueSize);
-        char* p = entry.buffer.get();
-        std::memcpy(p, key.data(), key.size());
-        p[key.size()] = static_cast<char>(type);
-        p[key.size() + 1] = static_cast<char>(source);
-        entry.payload = p + key.size() + kEntryHeaderSize;
-        return entry;
-    }
-
     // Queues the write. Navy keeps views of the key and value, so the buffer
     // is owned by the completion callback. Rejections (admission policy,
     // parcel memory limit) silently drop the entry.
-    void Schedule(Entry entry) {
-        const char* base = entry.buffer.get();
-        const auto hk = navy::makeHK(base, entry.keySize);
-        const navy::BufferView value(entry.valueSize, reinterpret_cast<const uint8_t*>(base + entry.keySize));
-        m_navy->insertAsync(hk, value,
-                            [buffer = std::move(entry.buffer)](navy::Status, facebook::cachelib::HashedKey) mutable {
+    void Schedule(PendingEntry entry) {
+        const auto key = entry.Key();
+        const auto value = entry.Value();
+        const auto hk = navy::makeHK(key.data(), key.size());
+        const navy::BufferView valueView(value.size(), reinterpret_cast<const uint8_t*>(value.data()));
+        m_navy->insertAsync(hk, valueView,
+                            [buffer = std::move(entry).Release()](navy::Status, facebook::cachelib::HashedKey) mutable {
                                 buffer.reset();
                             });
     }

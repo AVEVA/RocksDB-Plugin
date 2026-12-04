@@ -165,6 +165,18 @@ TEST_F(CacheLibSecondaryCacheTests, InsertSavedPreservesSourceTier) {
     EXPECT_EQ(t_lastSource, rocksdb::CacheTier::kNonVolatileBlockTier);
 }
 
+// An entry whose header holds a tier RocksDB doesn't define is treated as corrupt: a miss, and the entry is dropped.
+TEST_F(CacheLibSecondaryCacheTests, InvalidTierInHeaderIsAMissAndDropsEntry) {
+    Open();
+    const auto invalidTier = static_cast<rocksdb::CacheTier>(0x7f);
+    ASSERT_TRUE(m_cache->InsertSaved("corrupt", "value", rocksdb::kNoCompression, invalidTier).ok());
+    m_cache->Drain();
+
+    EXPECT_FALSE(Has("corrupt"));
+    m_cache->Drain();
+    EXPECT_FALSE(Has("corrupt"));
+}
+
 TEST_F(CacheLibSecondaryCacheTests, CapacityIsFixed) {
     Open();
     size_t capacity = 0;

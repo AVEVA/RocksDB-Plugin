@@ -24,9 +24,6 @@ namespace AVEVA::RocksDB::Plugin::Core {
 /// </remarks>
 class CacheLibSecondaryCache : public rocksdb::SecondaryCache {
   public:
-    /// <summary>Per-entry header: CompressionType and CacheTier bytes.</summary>
-    static constexpr size_t kEntryHeaderSize = 2;
-
     /// <summary>Creates the cache.</summary>
     explicit CacheLibSecondaryCache(const SecondaryCacheOptions& options);
 

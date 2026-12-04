@@ -29,10 +29,12 @@ if(AVEVA_ROCKSDB_WITH_CACHELIB)
     target_sources(aveva-rocksdb-plugin-core
       PRIVATE
         CacheLibSecondaryCache.cpp
+        CacheLibEntry.cpp
       PUBLIC
       FILE_SET HEADERS
       BASE_DIRS "${base-include-dir}"
       FILES
+        "${base-include-dir}/AVEVA/RocksDB/Plugin/Core/CacheLibEntry.hpp"
         "${base-include-dir}/AVEVA/RocksDB/Plugin/Core/CacheLibSecondaryCache.hpp"
     )
     find_package(cachelib-navy CONFIG REQUIRED)
