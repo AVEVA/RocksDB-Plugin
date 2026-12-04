@@ -243,8 +243,9 @@ void Validate(const SecondaryCacheOptions& options) {
     // BlockCache needs the clean regions plus in-flight buffers plus room to evict.
     const uint64_t minCapacity = static_cast<uint64_t>(o.regionSizeBytes) * (2ULL * o.cleanRegions + 2);
     if (options.capacity < minCapacity) {
-        throw std::invalid_argument("CacheLibSecondaryCache: capacity must be at least " + std::to_string(minCapacity) +
-                                    " bytes for the configured regionSizeBytes/cleanRegions");
+        throw std::invalid_argument(std::format("CacheLibSecondaryCache: capacity must be at least {} bytes for the "
+                                                "configured regionSizeBytes/cleanRegions",
+                                                minCapacity));
     }
     if (o.readerThreads == 0 || o.writerThreads == 0) {
         throw std::invalid_argument("CacheLibSecondaryCache: readerThreads and writerThreads must be non-zero");
