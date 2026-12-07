@@ -606,7 +606,7 @@ template <typename THttp> int64_t BasicBlobFilesystemImpl<THttp>::GetFileSize(co
     const auto [prefix, realPath] = StorageAccount::StripPrefix(filePath);
     return WithContainer(prefix, [&](auto& container) -> int64_t {
         // A fresh cached size needs only the key; build the client only on a miss.
-        if (const auto cached = m_runtime->MetadataCache().Size(container.BlobResourceUrl(realPath))) {
+        if (const auto cached = m_runtime->MetadataCache().Size(container.GetBlobResourceUrl(realPath))) {
             return *cached;
         }
         auto client = container.GetPageBlobClient(std::string(realPath));

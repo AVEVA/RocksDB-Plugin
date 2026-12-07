@@ -458,7 +458,9 @@ template <typename TBlob>
                                                          const Core::ByteCount readLength, std::string ifMatch) {
     AzureClient::DownloadBlobOptions options;
     options.Range = Detail::ToRange(blobOffset, readLength);
-    options.Conditions.IfMatch = std::move(ifMatch);
+    if (!ifMatch.empty()) {
+        options.Conditions.IfMatch = std::move(ifMatch);
+    }
     auto requestOptions = TransferOptions(client, readLength.Value());
     // The lease lives in this frame, which outlives the transfer, so it can never write into freed memory.
     auto buffer = DownloadBufferPool::Shared().Acquire(readLength.Value());

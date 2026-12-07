@@ -82,13 +82,13 @@ const std::string& WindowsRootCertificatePem() {
 #endif
 
 // Surfaces events the HTTP client would otherwise swallow (stale-connection retries, unpooled connections, swallowed
-// exceptions, timeouts by phase). Retries and DNS invalidations are routine, so only the rest is a warning. The HTTP
+// exceptions, timeouts by phase). Stale-connection retries are routine, so only the rest is a warning. The HTTP
 // client only accepts a receiver that cannot throw, so a logging failure falls back to stderr.
 void LogHttpDiagnostic(const ::AVEVA::HttpDiagnostic& event) noexcept {
     using Kind = ::AVEVA::HttpDiagnosticKind;
     try {
         static boost::log::sources::severity_logger_mt<boost::log::trivial::severity_level> logger;
-        const auto level = (event.Kind == Kind::StaleConnectionRetry || event.Kind == Kind::DnsInvalidated)
+        const auto level = (event.Kind == Kind::StaleConnectionRetry)
                                ? boost::log::trivial::debug
                                : boost::log::trivial::warning;
         BOOST_LOG_SEV(logger, level) << "HTTP client: " << event.Message.Value() << " [origin=" << event.Origin.Value()

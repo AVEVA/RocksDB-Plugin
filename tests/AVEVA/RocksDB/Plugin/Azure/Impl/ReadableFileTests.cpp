@@ -33,8 +33,8 @@ class ReadableFileTests : public ::testing::Test {
     std::shared_ptr<severity_logger_mt<severity_level>> m_logger =
         std::make_shared<severity_logger_mt<severity_level>>();
 
-    std::shared_ptr<FakeReadableFileImpl> MakeFile() {
-        return std::make_shared<FakeReadableFileImpl>("test.sst", m_env.Runtime, m_env.Client, nullptr, m_logger);
+    std::shared_ptr<FakeReadableFileImpl> MakeFile(const std::string_view name = "test.sst") {
+        return std::make_shared<FakeReadableFileImpl>(name, m_env.Runtime, m_env.Client, nullptr, m_logger);
     }
 };
 
@@ -229,6 +229,58 @@ TEST_F(ReadableFileTests, RandomRead_GivesUpWhenBlobKeepsChanging) {
     EXPECT_THROW([[maybe_unused]] auto n = file->RandomRead(0, 16, buffer.data()), RequestFailedException);
 }
 
+TEST_F(ReadableFileTests, RandomRead_WalAppendedAfterOpen_ReadsWithoutAnETagCondition) {
+    m_env.Fill(1024, 'W');
+    const auto file = MakeFile("000012.log");
+    m_env.Blob->SetETag("appended");
+    std::vector<char> buffer(100);
+
+    const auto bytesRead = file->RandomRead(0, 100, buffer.data());
+
+    EXPECT_EQ(100, bytesRead);
+    ASSERT_EQ(1U, m_env.Blob->Downloads.size());
+    EXPECT_TRUE(m_env.Blob->Downloads[0].IfMatch.empty());
+}
+
+TEST_F(ReadableFileTests, RandomRead_SstDownload_KeepsItsETagCondition) {
+    m_env.Fill(1024, 'S');
+    const auto file = MakeFile("000012.sst");
+    std::vector<char> buffer(100);
+
+    const auto bytesRead = file->RandomRead(0, 100, buffer.data());
+
+    EXPECT_EQ(100, bytesRead);
+    ASSERT_EQ(1U, m_env.Blob->Downloads.size());
+    EXPECT_EQ(m_env.Blob->ETag(), m_env.Blob->Downloads[0].IfMatch);
+}
+
+TEST_F(ReadableFileTests, RandomRead_WalAtItsEndWhileETagMoved_IsAShortReadNotAnError) {
+    m_env.Fill(1024);
+    const auto file = MakeFile("000012.log");
+    m_env.Blob->SetETag("appended");
+    std::vector<char> buffer(100);
+
+    const auto bytesRead = file->RandomRead(1024, 100, buffer.data());
+
+    EXPECT_EQ(0, bytesRead);
+    EXPECT_TRUE(m_env.Blob->Downloads.empty());
+}
+
+TEST_F(ReadableFileTests, RandomRead_WalGrewPastTheCachedEnd_ReadsTheNewBytes) {
+    m_env.Fill(1024, 'O');
+    const auto file = MakeFile("000012.log");
+    m_env.Fill(2048, 'N');
+    m_env.Blob->SetETag("grown");
+    std::vector<char> buffer(100);
+
+    const auto bytesRead = file->RandomRead(1024, 100, buffer.data());
+
+    EXPECT_EQ(100, bytesRead);
+    EXPECT_EQ(std::vector<char>(100, 'N'), buffer);
+    ASSERT_EQ(1U, m_env.Blob->Downloads.size());
+    EXPECT_TRUE(m_env.Blob->Downloads[0].IfMatch.empty());
+}
+
 TEST(ReadDeadlineTests, DeadlineAfter_SaturatesExtremeTimeoutsInsteadOfOverflowingTheClock) {
     using AVEVA::RocksDB::Plugin::Azure::Impl::ReadableFileDetail::DeadlineAfter;
     const auto before = std::chrono::steady_clock::now();
@@ -243,92 +295,4 @@ TEST(ReadDeadlineTests, DeadlineAfter_SaturatesExtremeTimeoutsInsteadOfOverflowi
     ASSERT_TRUE(shortDeadline.has_value());
     EXPECT_GE(*shortDeadline, before + std::chrono::milliseconds{50});
     EXPECT_LE(*shortDeadline, std::chrono::steady_clock::now() + std::chrono::milliseconds{50});
-}
-
-TEST_F(ReadableFileTests, RandomRead_WalAppendedAfterOpen_ReadsWithoutAnETagCondition)
-{
-    // Arrange
-    constexpr int64_t bytesToRead = 100;
-    std::vector<char> buffer(bytesToRead);
-    ON_CALL(*m_blobClient, GetEtag())
-        .WillByDefault(Return(::Azure::ETag{ "etag" }));
-
-    EXPECT_CALL(*m_blobClient, Download(::testing::A<std::span<char>>(), 0, bytesToRead,
-        ::testing::Property(&::Azure::ETag::HasValue, false)))
-        .WillOnce(Return(bytesToRead));
-
-    ReadableFileImpl file{ "000012.log", m_blobClient, nullptr, m_logger };
-
-    // Act
-    const auto bytesRead = file.RandomRead(0, bytesToRead, buffer.data());
-
-    // Assert
-    EXPECT_EQ(bytesToRead, bytesRead);
-}
-
-TEST_F(ReadableFileTests, RandomRead_SstDownload_KeepsItsETagCondition)
-{
-    // Arrange
-    constexpr int64_t bytesToRead = 100;
-    std::vector<char> buffer(bytesToRead);
-    ON_CALL(*m_blobClient, GetEtag())
-        .WillByDefault(Return(::Azure::ETag{ "etag" }));
-
-    EXPECT_CALL(*m_blobClient, Download(::testing::A<std::span<char>>(), 0, bytesToRead, ::Azure::ETag{ "etag" }))
-        .WillOnce(Return(bytesToRead));
-
-    ReadableFileImpl file{ "000012.sst", m_blobClient, nullptr, m_logger };
-
-    // Act
-    const auto bytesRead = file.RandomRead(0, bytesToRead, buffer.data());
-
-    // Assert
-    EXPECT_EQ(bytesToRead, bytesRead);
-}
-
-TEST_F(ReadableFileTests, RandomRead_WalAtItsEndWhileETagMoved_IsAShortReadNotAnError)
-{
-    // Arrange
-    constexpr uint64_t blobSize = 1024;
-    std::vector<char> buffer(100);
-    EXPECT_CALL(*m_blobClient, GetSize())
-        .WillRepeatedly(Return(blobSize));
-    ::testing::Sequence etags;
-    EXPECT_CALL(*m_blobClient, GetEtag())
-        .InSequence(etags)
-        .WillOnce(Return(::Azure::ETag{ "open" }))
-        .WillRepeatedly(Return(::Azure::ETag{ "appended" }));
-
-    ReadableFileImpl file{ "000012.log", m_blobClient, nullptr, m_logger };
-
-    // Act
-    const auto bytesRead = file.RandomRead(blobSize, 100, buffer.data());
-
-    // Assert
-    EXPECT_EQ(0, bytesRead);
-}
-
-TEST_F(ReadableFileTests, RandomRead_WalGrewPastTheCachedEnd_ReadsTheNewBytes)
-{
-    // Arrange
-    constexpr uint64_t oldSize = 1024;
-    constexpr uint64_t newSize = 2048;
-    constexpr int64_t bytesToRead = 100;
-    std::vector<char> buffer(bytesToRead);
-    EXPECT_CALL(*m_blobClient, GetSize())
-        .WillOnce(Return(oldSize))
-        .WillRepeatedly(Return(newSize));
-    ON_CALL(*m_blobClient, GetEtag())
-        .WillByDefault(Return(::Azure::ETag{ "etag" }));
-    EXPECT_CALL(*m_blobClient, Download(::testing::A<std::span<char>>(), static_cast<int64_t>(oldSize), bytesToRead,
-        ::testing::Property(&::Azure::ETag::HasValue, false)))
-        .WillOnce(Return(bytesToRead));
-
-    ReadableFileImpl file{ "000012.log", m_blobClient, nullptr, m_logger };
-
-    // Act
-    const auto bytesRead = file.RandomRead(static_cast<int64_t>(oldSize), bytesToRead, buffer.data());
-
-    // Assert
-    EXPECT_EQ(bytesToRead, bytesRead);
 }

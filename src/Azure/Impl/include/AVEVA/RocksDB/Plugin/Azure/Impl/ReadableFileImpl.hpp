@@ -12,6 +12,7 @@
 #include "AVEVA/RocksDB/Plugin/Azure/Impl/SignedBytes.hpp"
 #include "AVEVA/RocksDB/Plugin/Azure/RequestFailedException.hpp"
 #include "AVEVA/RocksDB/Plugin/Core/FileCache.hpp"
+#include "AVEVA/RocksDB/Plugin/Core/RocksDBHelpers.hpp"
 
 #include <AVEVA/AzureClient/AzureRequestOptions.hpp>
 #include <AVEVA/HttpClient/Detail/Mailbox.hpp>
@@ -117,6 +118,9 @@ class BasicReadableFileImpl : public std::enable_shared_from_this<BasicReadableF
     mutable std::chrono::steady_clock::time_point m_metadataFetchedAt;
     // Optional; when set, every ReadAsync is registered with it until its callback has been released.
     std::shared_ptr<AsyncReadTracker> m_asyncReads;
+    // A WAL is appended to while a secondary tails it. Bytes already written never change, so a changed ETag must not
+    // fail its reads: they are unconditional and return what exists, and a short read is a normal EOF.
+    bool m_appendOnly;
 
     // One range requested through FSRandomAccessFile::Prefetch. The download's completion runs on the host io_context
     // and holds the file, so this state lives as long as that read.
@@ -377,7 +381,8 @@ BasicReadableFileImpl<TBlob>::BasicReadableFileImpl(
     std::shared_ptr<AsyncReadTracker> asyncReads, std::shared_ptr<std::atomic<int64_t>> prefetchBudget,
     Core::ByteCount maxPrefetchBytes)
     : m_h(name, std::move(runtime), std::move(blob), std::move(fileCache), std::move(logger)), m_size(0),
-      m_maxPrefetchBytes(maxPrefetchBytes), m_asyncReads(std::move(asyncReads)) {
+      m_maxPrefetchBytes(maxPrefetchBytes), m_asyncReads(std::move(asyncReads)),
+      m_appendOnly(Core::RocksDBHelpers::GetFileType(name) == Core::RocksDBHelpers::FileClass::WAL) {
     m_prefetch.Budget = std::move(prefetchBudget);
     if (m_h.Runtime) {
         auto metadata = BlobOperations::GetCachedMetadata(m_h.Runtime, *m_h.Blob);
@@ -915,6 +920,17 @@ BasicReadableFileImpl<TBlob>::ReadAsync(std::shared_ptr<const BasicReadableFileI
         auto [size, etag] = self->GetMetadata();
         const auto remaining = std::max<int64_t>(0, size - offset);
         if (remaining == 0) {
+            if (self->m_appendOnly) {
+                // An append moves the ETag without invalidating bytes already read, so it is not a conflict; read on
+                // only if the blob grew past the offset, otherwise this is the current end of the WAL.
+                auto latest = co_await FetchMetadataAsync(self);
+                const auto newSize = latest.Size;
+                self->ApplyRefreshedMetadata(newSize, std::move(latest.ETag), latest.Epoch);
+                if (newSize <= offset) {
+                    co_return ReadResult{};
+                }
+                continue;
+            }
             // At the cached end of the blob: only re-read if another writer moved the blob on.
             auto latest = co_await FetchMetadataAsync(self);
             if (latest.ETag == etag) {
@@ -932,8 +948,10 @@ BasicReadableFileImpl<TBlob>::ReadAsync(std::shared_ptr<const BasicReadableFileI
         const auto toRead = std::min(bytesToRead, remaining);
         // co_await may not appear in a handler, so a stale read only leaves the try block and is refreshed below.
         try {
-            auto bytes = co_await BlobOperations::DownloadForReadAsync(*self->m_h.Blob, OffsetFromSigned(offset),
-                                                                       CountFromSigned(toRead), std::move(etag));
+            // An empty ETag sends no If-Match, so a WAL read cannot lose a race with the writer.
+            auto bytes = co_await BlobOperations::DownloadForReadAsync(
+                *self->m_h.Blob, OffsetFromSigned(offset), CountFromSigned(toRead),
+                self->m_appendOnly ? std::string{} : std::move(etag));
             if (static_cast<int64_t>(bytes.Data.size()) > remaining) {
                 bytes.Data = bytes.Data.substr(0, static_cast<size_t>(remaining));
             }
@@ -1043,6 +1061,17 @@ BasicReadableFileImpl<TBlob>::DownloadWithRetryAsync(const int64_t offset, const
         auto [size, etag] = GetMetadata();
         const auto remaining = std::max<int64_t>(0, size - offset);
         if (remaining == 0) {
+            if (m_appendOnly) {
+                // See ReadAsync: an append is not a conflict; only a blob grown past the offset has more to read.
+                const auto epoch = m_h.Runtime ? m_h.Runtime->MetadataCache().SizeEpoch() : 0;
+                auto latest = co_await BlobOperations::GetMetadataAsync(*m_h.Blob);
+                const auto newSize = latest.Size;
+                ApplyRefreshedMetadata(newSize, std::move(latest.ETag), epoch);
+                if (newSize <= offset) {
+                    co_return RetriedDownload{0, refreshesLeft};
+                }
+                continue;
+            }
             // One properties call serves both the ETag check and the refresh, so a stale end-of-blob read costs a
             // single round trip.
             const auto epoch = m_h.Runtime ? m_h.Runtime->MetadataCache().SizeEpoch() : 0;
@@ -1067,7 +1096,7 @@ BasicReadableFileImpl<TBlob>::DownloadWithRetryAsync(const int64_t offset, const
         try {
             const auto bytesRead = co_await BlobOperations::DownloadAsync(
                 *m_h.Blob, std::span<char>(buffer, static_cast<size_t>(toRead)), OffsetFromSigned(offset),
-                CountFromSigned(toRead), std::move(etag));
+                CountFromSigned(toRead), m_appendOnly ? std::string{} : std::move(etag));
             co_return RetriedDownload{std::min(SignedBytes(bytesRead), remaining), refreshesLeft};
         } catch (const RequestFailedException& ex) {
             if (ReadableFileDetail::StaleReadPolicy::StaleVerdictOf(ex) == ReadableFileDetail::StaleVerdict::Fresh) {

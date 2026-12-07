@@ -18,14 +18,14 @@ using AVEVA::HttpHeader;
 using AVEVA::HttpResponse;
 using AVEVA::AzureClient::AccessToken;
 using AVEVA::AzureClient::AzurePipelinesCredentialOptions;
-using AVEVA::AzureClient::BasicAzurePipelinesCredential;
 using AVEVA::AzureClient::ClientSecretCredentialOptions;
+using AVEVA::AzureClient::Tests::AzurePipelinesCredential;
 using AVEVA::AzureClient::Tests::ClientSecretCredential;
 using AVEVA::AzureClient::Tests::FakeHttpClient;
 using AVEVA::AzureClient::Tests::StaticTokenCredential;
 using AVEVA::RocksDB::Plugin::Azure::Impl::ChainedTokenCredential;
 using AVEVA::RocksDB::Plugin::Azure::Impl::CredentialVariant;
-using PipelinesCredential = BasicAzurePipelinesCredential<FakeHttpClient>;
+using PipelinesCredential = AzurePipelinesCredential;
 using TestSource = CredentialVariant<ClientSecretCredential, StaticTokenCredential>;
 using TestChain = ChainedTokenCredential<TestSource>;
 
