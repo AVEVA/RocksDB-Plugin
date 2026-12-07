@@ -99,15 +99,28 @@ Before using the AVEVA RocksDB Azure Plugin, ensure you have:
 
 For detailed configuration examples and advanced usage patterns, see the [Azure Plugin Documentation](src/AVEVA/RocksDB/Plugin/Azure/README.md).
 
-### Secondary cache
+### CacheLib Secondary cache
 
 On Linux x64, CacheLib's Navy BlockCache can be used as a secondary cache (`CacheLibSecondaryCache`).
 Blocks evicted from RocksDB's primary cache can be stored in the secondary cache, adding another layer before hitting the
 file cache or an expensive Azure read. It uses only CacheLib's SSD engine (Navy), with no CacheLib memory tier, because
 RocksDB's block cache already serves as the in-memory tier. Supports region FIFO (default) or LRU eviction.
 
+#### Enabling it
+The secondary cache is off by default. To build it, configure with `-DAVEVA_ROCKSDB_WITH_CACHELIB=ON`, which also
+installs the `cachelib` vcpkg feature. Guard its use with `#if defined(AVEVA_ROCKSDB_WITH_CACHELIB)`.
+
+The `cachelib-navy` port is not in the public vcpkg catalog. It lives in this repository under
+`infrastructure/vcpkg/ports/cachelib-navy`. A project that builds the plugin through its own vcpkg port needs to:
+
+1. Copy `infrastructure/vcpkg/ports/cachelib-navy` into its overlay ports folder (the one listed under `overlay-ports`
+   in its `vcpkg-configuration.json`). Copy it again when the plugin release you move to changes it.
+2. Add `cachelib-navy` to the dependencies in its plugin port's `vcpkg.json`.
+3. Pass `-DAVEVA_ROCKSDB_WITH_CACHELIB=ON` from its plugin port's `portfile.cmake`.
+
+Builds that skip these steps are unaffected, because the option is off.
+
 #### Usage
-Set `AVEVA_ROCKSDB_WITH_CACHELIB=ON`, guarding its use with `#if defined(AVEVA_ROCKSDB_WITH_CACHELIB)`.
 The constructor throws `std::invalid_argument` on invalid options. Since CacheLib is only supported on linux, 
 there is no fallback secondary cache option for Windows.
 

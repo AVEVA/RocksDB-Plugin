@@ -31,7 +31,7 @@ The repo also ships shared building blocks in `src/Core/`:
 - A **CacheLib SSD secondary cache** (`CacheLibSecondaryCache`). It is a RocksDB
   `SecondaryCache` that stores evicted blocks on a local SSD through CacheLib's
   Navy engine. It is **Linux x64 only** and is built when
-  `AVEVA_ROCKSDB_WITH_CACHELIB=ON` (default on Linux x64).
+  `AVEVA_ROCKSDB_WITH_CACHELIB=ON` (off by default).
 
 See [`README.md`](README.md) for the product summary. See
 [`ARCHITECTURE.md`](ARCHITECTURE.md) for the component map.

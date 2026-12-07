@@ -19,10 +19,6 @@
     "boost-unordered",
     "boost-url",
     "boost-uuid",
-    {
-      "name": "cachelib-navy",
-      "platform": "linux & x64"
-    },
     "ms-gsl",
     "openssl",
     "rocksdb",
@@ -39,6 +35,15 @@
     }
   ],
   "features": {
+    "cachelib": {
+      "description": "CacheLib (Navy) SSD secondary cache backend. Linux x64 only; the cachelib-navy port lives in this repository's overlay (infrastructure/vcpkg/ports).",
+      "dependencies": [
+        {
+          "name": "cachelib-navy",
+          "platform": "linux & x64"
+        }
+      ]
+    },
     "testing": {
       "description": "Dependencies needed for tests.",
       "dependencies": [
