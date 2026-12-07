@@ -58,9 +58,7 @@ using Logger = SecondaryCacheOptions::Logger;
 // Logging must never turn a degraded cache into a process abort: the callers are noexcept.
 void LogNoThrow(const std::shared_ptr<Logger>& logger, severity_level level, const std::string& message) noexcept {
     try {
-        if (logger) {
-            BOOST_LOG_SEV(*logger, level) << "CacheLibSecondaryCache: " << message;
-        }
+        BOOST_LOG_SEV(*logger, level) << "CacheLibSecondaryCache: " << message;
     } catch (...) {
     }
 }
@@ -367,10 +365,10 @@ class CacheLibSecondaryCache::Impl {
                                                                 const rocksdb::Cache::CacheItemHelper* helper,
                                                                 rocksdb::Cache::CreateContext* createContext, bool wait,
                                                                 bool& keptInSecCache) noexcept {
-        // Reports whether the entry is still in this cache after the lookup. It stays false on a miss and is
-        // set to true on a synchronous hit, because hits never remove the entry. An asynchronous lookup sets it
-        // up front, before the outcome is known. That is harmless: RocksDB only reads it for a non-null result.
-        // It lets RocksDB skip re-inserting the block when the primary cache evicts it again.
+        // Reports whether the entry is still in this cache after the lookup.
+        // True only on a sync hits, where the outcome is known and hits never remove the entry.
+        // False on a miss and for async lookups, whose outcome is unknown here. When false RocksDB may offer the block
+        // back on eviction, which Admissible() then drops if the key is still in Navy.
         keptInSecCache = false;
         try {
             if (!helper || !helper->IsSecondaryCacheCompatible() || key.size() > kMaxKeySize) {
@@ -387,24 +385,27 @@ class CacheLibSecondaryCache::Impl {
                                         state->value = std::move(value);
                                         state->done.post();
                                     });
-                keptInSecCache = true;
                 return handle;
             }
 
             const auto hk = ToHashedKey(key);
             navy::Buffer value;
             const auto status = m_navy->lookup(hk, value);
+
             if (status != navy::Status::Ok) {
                 LogIfNavyOpFailed(m_logger, "lookup", status);
                 return nullptr;
             }
+
             CreatedObject created;
             auto s = CreateObject(value.view(), helper, createContext, created);
+
             if (!s.ok()) {
                 LogNoThrow(m_logger, warning, "dropping entry that failed to deserialize: " + s.ToString());
                 m_navy->remove(hk);
                 return nullptr;
             }
+
             keptInSecCache = true;
             return std::make_unique<CacheLibResultHandle>(created.value, created.objectSize);
         } catch (...) {
