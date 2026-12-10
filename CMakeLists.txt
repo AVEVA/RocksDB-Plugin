@@ -23,6 +23,19 @@ project(aveva-rocksdb-plugin LANGUAGES CXX VERSION 0.2.0)
 option(AVEVA_ROCKSDB_TESTS "Build tests for the plugins and the vendored AzureClient/HttpClient libraries" ON)
 list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/cmake")
 
+# nanoarrow (via azure-storage-blobs-cpp) links a bare "flatccrt" that vcpkg's flatcc has no CMake config for, so Linux
+# fails with "cannot find -lflatccrt". Define the target so CMake links it by full path. Windows doesn't need this.
+# Build-only workaround; see https://github.com/apache/arrow-nanoarrow/issues/922.
+if(UNIX AND NOT TARGET flatccrt)
+    find_library(AVEVA_FLATCCRT_LIBRARY NAMES flatccrt flatccrt_d)
+    if(AVEVA_FLATCCRT_LIBRARY)
+        add_library(flatccrt STATIC IMPORTED GLOBAL)
+        set_target_properties(flatccrt PROPERTIES IMPORTED_LOCATION "${AVEVA_FLATCCRT_LIBRARY}")
+    else()
+        message(WARNING "flatccrt library not found; linking nanoarrow (via azure-storage-blobs-cpp) may fail")
+    endif()
+endif()
+
 # Sanitizers instrument the plugin and both vendored libraries (not vcpkg dependencies). Values: "address",
 # "undefined", "address;undefined" or "thread" (thread cannot be combined with address).
 set(AVEVA_ROCKSDB_SANITIZER "" CACHE STRING "Sanitizers to build the plugin and in-tree libraries with")
