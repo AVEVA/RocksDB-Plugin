@@ -599,6 +599,10 @@ Result FakeBlobServer::PageCopyFromUrl(const FakeHttpClient::RequestRecord& reco
         return Failure(HttpStatus::PreconditionFailed, "ConditionNotMet");
     }
     const auto capacity = static_cast<int64_t>(blob.Data.size());
+    constexpr auto pageSize = static_cast<int64_t>(PageSize);
+    if (copy.Offset % pageSize != 0 || copy.SourceOffset % pageSize != 0 || copy.Length % pageSize != 0) {
+        return Failure(HttpStatus::RangeNotSatisfiable, "InvalidPageRange");
+    }
     if (copy.Offset + copy.Length > capacity ||
         copy.SourceOffset + copy.Length > static_cast<int64_t>(source->second.Data.size())) {
         return Failure(HttpStatus::RangeNotSatisfiable, "InvalidPageRange");
@@ -636,6 +640,10 @@ Result FakeBlobServer::PageWrite(const FakeHttpClient::RequestRecord& record, co
     }
     if (IfMatchFails(request, blob)) {
         return Failure(HttpStatus::PreconditionFailed, "ConditionNotMet");
+    }
+    // The service requires page writes and clears to start and end on 512-byte boundaries.
+    if (offset % static_cast<int64_t>(PageSize) != 0 || length % static_cast<int64_t>(PageSize) != 0) {
+        return Failure(HttpStatus::RangeNotSatisfiable, "InvalidPageRange");
     }
     // Unlike a lenient in-memory buffer, the service never grows a page blob by writing past its end.
     if (offset + length > capacity) {

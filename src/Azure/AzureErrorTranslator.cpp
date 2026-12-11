@@ -122,6 +122,12 @@ rocksdb::IOStatus AzureErrorTranslator::IOStatusFromError(const RequestFailedExc
     }
     // Another writer may own the blob now, so retrying could corrupt data; IOFenced is non-retryable.
     // Lock-file acquisition inspects the raw client error instead, so contention there stays "locked", not fenced.
+    // These codes mean another client holds (or is breaking) a lease we never held, so nothing was lost or fenced.
+    if (code == AzureClient::BlobStorageErrorCode::LeaseIdMissing ||
+        code == AzureClient::BlobStorageErrorCode::LeaseAlreadyPresent ||
+        code == AzureClient::BlobStorageErrorCode::LeaseIsBreakingAndCannotBeAcquired) {
+        return IOStatus::IOError("Blob is leased by another client: " + text);
+    }
     if (LeaseLossOf(code) == LeaseLoss::Lost) {
         return IOStatus::IOFenced("Lease lost: " + text);
     }
@@ -179,13 +185,10 @@ LeaseLoss AzureErrorTranslator::LeaseLossOf(const std::error_code& code) {
     static constexpr std::array leaseErrors{BlobStorageErrorCode::LeaseLost,
                                             BlobStorageErrorCode::LeaseIdMismatchWithBlobOperation,
                                             BlobStorageErrorCode::LeaseNotPresentWithBlobOperation,
-                                            BlobStorageErrorCode::LeaseIdMissing,
                                             BlobStorageErrorCode::LeaseIdMismatchWithLeaseOperation,
                                             BlobStorageErrorCode::LeaseNotPresentWithLeaseOperation,
                                             BlobStorageErrorCode::LeaseIsBrokenAndCannotBeRenewed,
-                                            BlobStorageErrorCode::LeaseAlreadyBroken,
-                                            BlobStorageErrorCode::LeaseIsBreakingAndCannotBeAcquired,
-                                            BlobStorageErrorCode::LeaseAlreadyPresent};
+                                            BlobStorageErrorCode::LeaseAlreadyBroken};
     // Compare full error codes (value and category), not just the numeric value.
     const auto lost = std::ranges::any_of(
         leaseErrors, [&](BlobStorageErrorCode lease) { return code == AzureClient::make_error_code(lease); });

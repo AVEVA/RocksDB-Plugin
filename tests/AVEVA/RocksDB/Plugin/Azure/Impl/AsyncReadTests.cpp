@@ -696,15 +696,25 @@ TEST_F(AsyncReadTests, Read_ConcurrentReadersOfPrefetchedRange_AllGetDataAndBudg
             return result.ToString();
         }));
     }
+    // A reader that loses the race falls back to a download, which the deferred environment holds until completed.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto allReady = [&readers] {
+        return std::ranges::all_of(readers, [](auto& reader) {
+            return reader.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready;
+        });
+    };
+    while (!allReady() && std::chrono::steady_clock::now() < deadline) {
+        if (m_deferredEnv.Blob->PendingDownloads() > 0) {
+            m_deferredEnv.Blob->TakeDownload().Succeed(std::string(512, 'P'));
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    ASSERT_TRUE(allReady()) << "a reader never completed";
     for (auto& reader : readers) {
-        const auto data = reader.wait_for(std::chrono::seconds(5)) == std::future_status::ready ? reader.get() : "";
-        // A reader that lost the race falls back to a download, which the deferred environment holds.
-        EXPECT_TRUE(data.empty() || data == std::string(512, 'P'));
+        EXPECT_EQ(std::string(512, 'P'), reader.get());
     }
     EXPECT_EQ(0, budget->load());
-    while (m_deferredEnv.Blob->PendingDownloads() > 0) {
-        m_deferredEnv.Blob->TakeDownload().Succeed(std::string(512, 'P'));
-    }
 }
 
 TEST_F(AsyncReadTests, Prefetch_DeclinedForBudget_DoesNotEvictFinishedRange) {

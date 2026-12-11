@@ -3,9 +3,11 @@
 
 #include "AVEVA/RocksDB/Plugin/Azure/AzureErrorTranslator.hpp"
 #include "AVEVA/RocksDB/Plugin/Azure/Impl/ErrorTransience.hpp"
+#include "AVEVA/RocksDB/Plugin/Azure/Impl/RequestHelpers.hpp"
 
 #include <AVEVA/AzureClient/BlobStorageErrorCode.hpp>
 #include <AVEVA/HttpClient/HttpClientError.hpp>
+#include <boost/asio/io_context.hpp>
 #include <boost/log/core.hpp>
 #include <boost/log/sinks/sync_frontend.hpp>
 #include <boost/log/sinks/text_ostream_backend.hpp>
@@ -217,18 +219,27 @@ TEST(AzureErrorTranslatorTests, LeaseMismatchAndMissingLeaseAreIOFenced) {
             Failure(409, "LeaseNotPresentWithBlobOperation",
                     ::AVEVA::AzureClient::make_error_code(BlobStorageErrorCode::LeaseNotPresentWithBlobOperation)))
             .IsIOFenced());
-    EXPECT_TRUE(
-        AzureErrorTranslator::IOStatusFromError(
-            Failure(400, "LeaseIdMissing", ::AVEVA::AzureClient::make_error_code(BlobStorageErrorCode::LeaseIdMissing)))
-            .IsIOFenced());
+}
+
+TEST(AzureErrorTranslatorTests, LeaseHeldByAnotherClientIsNotReportedAsLostLease) {
+    using ::AVEVA::AzureClient::BlobStorageErrorCode;
+    for (const auto held : {BlobStorageErrorCode::LeaseIdMissing, BlobStorageErrorCode::LeaseAlreadyPresent,
+                            BlobStorageErrorCode::LeaseIsBreakingAndCannotBeAcquired}) {
+        const auto code = ::AVEVA::AzureClient::make_error_code(held);
+        const auto status = AzureErrorTranslator::IOStatusFromError(Failure(409, "Lease", code));
+        EXPECT_TRUE(status.IsIOError()) << static_cast<int>(held);
+        EXPECT_FALSE(status.IsIOFenced()) << static_cast<int>(held);
+        EXPECT_FALSE(status.GetRetryable()) << static_cast<int>(held);
+        EXPECT_NE(status.ToString().find("leased by another client"), std::string::npos);
+        EXPECT_EQ(AzureErrorTranslator::LeaseLossOf(code), LeaseLoss::NotLost);
+    }
 }
 
 TEST(AzureErrorTranslatorTests, NewLeaseCodesAreIOFencedAndPermissionMismatchIsNotRetryable) {
     using ::AVEVA::AzureClient::BlobStorageErrorCode;
     for (const auto lease :
          {BlobStorageErrorCode::LeaseIdMismatchWithLeaseOperation,
-          BlobStorageErrorCode::LeaseIsBrokenAndCannotBeRenewed, BlobStorageErrorCode::LeaseAlreadyBroken,
-          BlobStorageErrorCode::LeaseIsBreakingAndCannotBeAcquired}) {
+          BlobStorageErrorCode::LeaseIsBrokenAndCannotBeRenewed, BlobStorageErrorCode::LeaseAlreadyBroken}) {
         const auto status = AzureErrorTranslator::IOStatusFromError(
             Failure(409, "Lease", ::AVEVA::AzureClient::make_error_code(lease)));
         EXPECT_TRUE(status.IsIOFenced()) << static_cast<int>(lease);
@@ -263,13 +274,7 @@ TEST(AzureErrorTranslatorTests, ConditionNotMetCodesAreNonRetryableConcurrentCha
     }
 }
 
-TEST(AzureErrorTranslatorTests, LeaseAlreadyPresentIsIOFencedAndLeaseLost) {
-    const auto code =
-        ::AVEVA::AzureClient::make_error_code(::AVEVA::AzureClient::BlobStorageErrorCode::LeaseAlreadyPresent);
-    const auto status = AzureErrorTranslator::IOStatusFromError(Failure(409, "LeaseAlreadyPresent", code));
-    EXPECT_TRUE(status.IsIOFenced());
-    EXPECT_FALSE(status.GetRetryable());
-    EXPECT_EQ(AzureErrorTranslator::LeaseLossOf(code), LeaseLoss::Lost);
+TEST(AzureErrorTranslatorTests, LeaseLossOfIgnoresNonLeaseCodes) {
     EXPECT_EQ(AzureErrorTranslator::LeaseLossOf(std::make_error_code(std::errc::timed_out)), LeaseLoss::NotLost);
 }
 
@@ -277,11 +282,10 @@ TEST(AzureErrorTranslatorTests, LeaseLossOf_MatchesEveryLeaseCodeAndNoOtherCateg
     using ::AVEVA::AzureClient::BlobStorageErrorCode;
     for (const auto lost :
          {BlobStorageErrorCode::LeaseLost, BlobStorageErrorCode::LeaseIdMismatchWithBlobOperation,
-          BlobStorageErrorCode::LeaseNotPresentWithBlobOperation, BlobStorageErrorCode::LeaseIdMissing,
+          BlobStorageErrorCode::LeaseNotPresentWithBlobOperation,
           BlobStorageErrorCode::LeaseIdMismatchWithLeaseOperation,
           BlobStorageErrorCode::LeaseNotPresentWithLeaseOperation,
-          BlobStorageErrorCode::LeaseIsBrokenAndCannotBeRenewed, BlobStorageErrorCode::LeaseAlreadyBroken,
-          BlobStorageErrorCode::LeaseIsBreakingAndCannotBeAcquired, BlobStorageErrorCode::LeaseAlreadyPresent}) {
+          BlobStorageErrorCode::LeaseIsBrokenAndCannotBeRenewed, BlobStorageErrorCode::LeaseAlreadyBroken}) {
         EXPECT_EQ(AzureErrorTranslator::LeaseLossOf(::AVEVA::AzureClient::make_error_code(lost)), LeaseLoss::Lost);
         // Same numeric value in a different category must not match.
         EXPECT_EQ(AzureErrorTranslator::LeaseLossOf(std::error_code(static_cast<int>(lost), std::generic_category())),
@@ -410,8 +414,8 @@ TEST(AzureErrorTranslatorTests, EveryBlobStorageErrorCodeHasADeliberateMapping) 
         PolicyEntry{BlobStorageErrorCode::InvalidBlobOrBlock, 400, Expected::InvalidArgument},
         PolicyEntry{BlobStorageErrorCode::InvalidBlockList, 400, Expected::InvalidArgument},
         PolicyEntry{BlobStorageErrorCode::ServiceError, 418, Expected::IOError},
-        PolicyEntry{BlobStorageErrorCode::LeaseIdMissing, 412, Expected::Fenced},
-        PolicyEntry{BlobStorageErrorCode::LeaseAlreadyPresent, 409, Expected::Fenced},
+        PolicyEntry{BlobStorageErrorCode::LeaseIdMissing, 412, Expected::IOError},
+        PolicyEntry{BlobStorageErrorCode::LeaseAlreadyPresent, 409, Expected::IOError},
         PolicyEntry{BlobStorageErrorCode::LeaseIdMismatchWithBlobOperation, 412, Expected::Fenced},
         PolicyEntry{BlobStorageErrorCode::LeaseNotPresentWithBlobOperation, 409, Expected::Fenced},
         PolicyEntry{BlobStorageErrorCode::LeaseLost, 412, Expected::Fenced},
@@ -434,7 +438,7 @@ TEST(AzureErrorTranslatorTests, EveryBlobStorageErrorCodeHasADeliberateMapping) 
         PolicyEntry{BlobStorageErrorCode::LeaseIdMismatchWithLeaseOperation, 409, Expected::Fenced},
         PolicyEntry{BlobStorageErrorCode::LeaseIsBrokenAndCannotBeRenewed, 409, Expected::Fenced},
         PolicyEntry{BlobStorageErrorCode::LeaseAlreadyBroken, 409, Expected::Fenced},
-        PolicyEntry{BlobStorageErrorCode::LeaseIsBreakingAndCannotBeAcquired, 409, Expected::Fenced},
+        PolicyEntry{BlobStorageErrorCode::LeaseIsBreakingAndCannotBeAcquired, 409, Expected::IOError},
         PolicyEntry{BlobStorageErrorCode::SequenceNumberConditionNotMet, 412, Expected::IOError},
         PolicyEntry{BlobStorageErrorCode::InvalidPageRange, 416, Expected::InvalidArgument},
         PolicyEntry{BlobStorageErrorCode::AuthorizationPermissionMismatch, 403, Expected::IOError}};
@@ -521,4 +525,26 @@ TEST(AzureErrorTranslatorTests, CapturedExceptionIsLoggedWithTheRequestIdAndTran
     EXPECT_TRUE(status.IsNotFound());
     EXPECT_NE(stream->str().find("ReadAsync failed"), std::string::npos) << stream->str();
     EXPECT_NE(stream->str().find("req-1"), std::string::npos) << stream->str();
+}
+
+namespace {
+struct ContextClient {
+    boost::asio::io_context& Context;
+    [[nodiscard]] boost::asio::io_context::executor_type get_executor() const { return Context.get_executor(); }
+};
+} // namespace
+
+TEST(RequestHelpersTests, BlockOnAStoppedContextFailsInsteadOfWaitingForever) {
+    boost::asio::io_context context;
+    context.stop();
+    const ContextClient client{context};
+    const auto operation = []() -> boost::asio::awaitable<int> { co_return 1; };
+
+    try {
+        static_cast<void>(AVEVA::RocksDB::Plugin::Azure::Impl::Block(client, operation()));
+        FAIL() << "Block returned although nothing could run the operation";
+    } catch (const std::system_error& error) {
+        EXPECT_EQ(error.code(), std::errc::operation_canceled);
+        EXPECT_TRUE(Translate(std::make_exception_ptr(error)).IsAborted());
+    }
 }

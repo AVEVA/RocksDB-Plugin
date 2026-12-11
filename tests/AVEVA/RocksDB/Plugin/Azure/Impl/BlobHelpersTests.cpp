@@ -140,13 +140,25 @@ std::vector<const std::type_info*> SourceTypes(const std::optional<std::string>&
     return types;
 }
 
-TEST(CredentialChainTests, DefaultsToServicePrincipalThenSystemAssignedManagedIdentity) {
+TEST(CredentialChainTests, DefaultsToServicePrincipalOnlyWithoutManagedIdentityId) {
     const ScopedEnv tenant("AZURE_TENANT_ID", nullptr);
     const ScopedEnv client("AZURE_CLIENT_ID", nullptr);
     const ScopedEnv secret("AZURE_CLIENT_SECRET", nullptr);
     const ScopedEnv tokenFile("AZURE_FEDERATED_TOKEN_FILE", nullptr);
 
     const auto types = SourceTypes(std::nullopt);
+
+    ASSERT_EQ(types.size(), 1U);
+    EXPECT_EQ(*types[0], typeid(AVEVA::AzureClient::ClientSecretCredential));
+}
+
+TEST(CredentialChainTests, ManagedIdentityIsAddedWhenIdConfigured) {
+    const ScopedEnv tenant("AZURE_TENANT_ID", nullptr);
+    const ScopedEnv client("AZURE_CLIENT_ID", nullptr);
+    const ScopedEnv secret("AZURE_CLIENT_SECRET", nullptr);
+    const ScopedEnv tokenFile("AZURE_FEDERATED_TOKEN_FILE", nullptr);
+
+    const auto types = SourceTypes("managed-id");
 
     ASSERT_EQ(types.size(), 2U);
     EXPECT_EQ(*types[0], typeid(AVEVA::AzureClient::ClientSecretCredential));
@@ -174,7 +186,7 @@ TEST(CredentialChainTests, PartialEnvironmentIsIgnored) {
     const ScopedEnv secret("AZURE_CLIENT_SECRET", nullptr);
     const ScopedEnv tokenFile("AZURE_FEDERATED_TOKEN_FILE", nullptr);
 
-    EXPECT_EQ(SourceTypes(std::nullopt).size(), 2U);
+    EXPECT_EQ(SourceTypes(std::nullopt).size(), 1U);
 }
 TEST(BlobHelpersCredentialLifetimeTests, ServicePrincipalCredentialKeepsHttpClientAlive) {
     boost::asio::io_context context;

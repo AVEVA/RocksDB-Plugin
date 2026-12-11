@@ -18,6 +18,7 @@
 #include <boost/asio/post.hpp>
 
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <expected>
@@ -27,6 +28,7 @@
 #include <optional>
 #include <stdexcept>
 #include <stop_token>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -139,6 +141,18 @@ template <class Executor> [[nodiscard]] ThreadAffinity AffinityOf(const Executor
         return ThreadAffinity::OtherThread;
     }
 }
+
+/// <summary>Whether the io_context behind `executor` is stopped. False when it cannot be determined.</summary>
+template <class Executor> [[nodiscard]] bool IsStopped(const Executor& executor) {
+    if constexpr (requires { executor.context().stopped(); }) {
+        return executor.context().stopped();
+    } else if constexpr (requires { executor.template target<boost::asio::io_context::executor_type>(); }) {
+        const auto* ioExecutor = executor.template target<boost::asio::io_context::executor_type>();
+        return ioExecutor != nullptr && ioExecutor->context().stopped();
+    } else {
+        return false;
+    }
+}
 } // namespace Detail
 
 /// <summary>
@@ -205,11 +219,24 @@ template <class Executor, class Awaitable>
 
 /// <summary>
 /// Runs an operation on the client's executor and waits for its raw result on the calling thread, which must not be
-/// running that executor.
+/// running that executor. If the executor's io_context is stopped before the operation completes, the wait ends with
+/// a std::system_error (operation_canceled, which translates to Aborted) instead of waiting forever. A context that
+/// was never started cannot be told apart from one that has not yet picked the operation up, so that case still waits.
 /// </summary>
 template <class Client, class Awaitable> auto Block(const Client& client, Awaitable operation) {
     ThrowIfRunningOn(client.get_executor());
-    return Spawn(client.get_executor(), std::move(operation)).get();
+    auto future = Spawn(client.get_executor(), std::move(operation));
+    while (future.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
+        if (Detail::IsStopped(client.get_executor())) {
+            // A completion racing the stop still wins.
+            if (future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+                break;
+            }
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled),
+                                    "The io_context driving the Azure clients is stopped");
+        }
+    }
+    return future.get();
 }
 
 /// <summary>

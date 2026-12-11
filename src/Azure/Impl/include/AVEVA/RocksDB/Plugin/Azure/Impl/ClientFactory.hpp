@@ -122,14 +122,11 @@ CreateCredentialSources(const std::shared_ptr<BasicClientRuntime<THttp>>& runtim
                                                                               std::move(options))));
     }
 
-    // Managed identity is always tried: the user-assigned identity when an id is supplied, otherwise the
-    // system-assigned one (the effective behavior before the SDK replacement). It only runs when the service
-    // principal above failed, so off-Azure hosts pay one failed IMDS probe at most.
-    {
+    // Managed identity is only tried when the user configured an identity id, so a failed login never silently falls
+    // back to the machine's own identity (matches the behavior before the SDK replacement).
+    if (const auto managedIdentityId = chainedCredential.GetManagedIdentityId()) {
         auto options = AzureClient::ManagedIdentityCredentialOptions::FromEnvironment();
-        if (const auto managedIdentityId = chainedCredential.GetManagedIdentityId()) {
-            options.ClientId = managedIdentityId->Value();
-        }
+        options.ClientId = managedIdentityId->Value();
         options.Retry = CreateRetryOptions();
         sources.push_back(std::make_shared<BasicLeafCredential<THttp>>(
             std::make_shared<AzureClient::BasicManagedIdentityCredential<THttp>>(runtime->SharedHttpClient(),
