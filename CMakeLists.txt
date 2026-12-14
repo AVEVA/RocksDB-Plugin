@@ -19,8 +19,22 @@ else()
     list(REMOVE_ITEM VCPKG_OVERLAY_PORTS "${_aveva_rocksdb_overlay}")
 endif()
 
+# Cachelib is off by default. Consumers must also provide the cachelib-navy port (see README).
+option(AVEVA_ROCKSDB_WITH_CACHELIB "Build the CacheLib (Navy) secondary cache backend (Linux x64 only)" OFF)
+if(AVEVA_ROCKSDB_WITH_CACHELIB)
+    list(APPEND VCPKG_MANIFEST_FEATURES "cachelib")
+endif()
+
 project(aveva-rocksdb-plugin LANGUAGES CXX VERSION 0.2.0)
 option(AVEVA_ROCKSDB_TESTS "Build tests for the plugins and the vendored AzureClient/HttpClient libraries" ON)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    set(_aveva_linux_x64 TRUE)
+else()
+    set(_aveva_linux_x64 FALSE)
+endif()
+if(AVEVA_ROCKSDB_WITH_CACHELIB AND NOT _aveva_linux_x64)
+    message(FATAL_ERROR "AVEVA_ROCKSDB_WITH_CACHELIB is only supported on Linux x64")
+endif()
 list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/cmake")
 
 # nanoarrow (via azure-storage-blobs-cpp) links a bare "flatccrt" that vcpkg's flatcc has no CMake config for, so Linux
