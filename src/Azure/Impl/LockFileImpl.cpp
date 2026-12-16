@@ -6,6 +6,7 @@
 
 #include <azure/storage/blobs.hpp>
 
+#include <algorithm>
 #include <cassert>
 #include <optional>
 #include <stdexcept>
@@ -79,12 +80,15 @@ bool LockFileImpl::Lock() {
     return true;
 }
 
-void LockFileImpl::Renew() const {
+void LockFileImpl::Renew() const { Renew(Configuration::LeaseRenewalAttemptTimeout); }
+
+void LockFileImpl::Renew(const std::chrono::milliseconds attemptTimeout) const {
     if (m_lease == nullptr) {
         throw std::runtime_error("Cannot renew lease that has not been acquired");
     }
 
-    if (HasExceededLeaseLength()) {
+    const auto remaining = RemainingLeaseTime();
+    if (remaining <= std::chrono::milliseconds::zero()) {
         const auto timeSinceRenewal = TimeSinceLastRenewal();
         throw std::runtime_error(
             "Cannot renew expired lease. Time since last renewal: " + std::to_string(timeSinceRenewal.count()) +
@@ -94,8 +98,14 @@ void LockFileImpl::Renew() const {
     BOOST_LOG_SEV(*m_logger, severity_level::debug)
         << "Renewing blob lease for '" << m_fileName << "' (time since last renewal: " << TimeSinceLastRenewal().count()
         << "s)";
-    [[maybe_unused]] const auto result = m_lease->Renew();
-    m_lastRenewalTime = std::chrono::steady_clock::now();
+
+    // The service starts the new lease period when it processes the request, which is never earlier than the moment
+    // the request was sent. Recording the send time keeps the client-side expiry no later than the service's.
+    const auto sentAt = std::chrono::steady_clock::now();
+    const auto deadline = std::chrono::system_clock::now() + std::min(attemptTimeout, remaining);
+    [[maybe_unused]] const auto result =
+        m_lease->Renew(::Azure::Storage::Blobs::RenewLeaseOptions{}, ::Azure::Core::Context{}.WithDeadline(deadline));
+    m_lastRenewalTime = sentAt;
 }
 
 void LockFileImpl::Unlock() {
@@ -113,7 +123,13 @@ std::chrono::seconds LockFileImpl::TimeSinceLastRenewal() const {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - m_lastRenewalTime);
 }
 
-bool LockFileImpl::HasExceededLeaseLength() const { return TimeSinceLastRenewal() >= m_leaseLength; }
+std::chrono::milliseconds LockFileImpl::RemainingLeaseTime() const {
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - m_lastRenewalTime);
+    return std::chrono::duration_cast<std::chrono::milliseconds>(m_leaseLength) - elapsed;
+}
+
+bool LockFileImpl::HasExceededLeaseLength() const { return RemainingLeaseTime() <= std::chrono::milliseconds::zero(); }
 
 void LockFileImpl::unlink() {
     boost::intrusive::list_base_hook<boost::intrusive::link_mode<boost::intrusive::auto_unlink>>::unlink();

@@ -12,6 +12,10 @@ namespace AVEVA::RocksDB::Plugin::Azure
         // IsPathNotFound() is true; existing IsNotFound() checks keep working.
         static rocksdb::IOStatus PathNotFound(const std::string& context = {});
 
+        // Status for a filesystem whose lock lease was lost. IOFenced tells RocksDB (and callers) that another writer
+        // may now own the database, so the error is fatal and recovery requires reopening the database.
+        static rocksdb::IOStatus LeaseLost(const std::string& context = {});
+
         static rocksdb::IOStatus IOStatusFromError(const std::string& context, const ::Azure::Core::Http::HttpStatusCode& statusCode);
     };
 }

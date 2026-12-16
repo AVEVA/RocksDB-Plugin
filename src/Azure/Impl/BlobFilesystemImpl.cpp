@@ -4,6 +4,7 @@
 #include "AVEVA/RocksDB/Plugin/Azure/Impl/BlobFilesystemImpl.hpp"
 #include "AVEVA/RocksDB/Plugin/Azure/Impl/AzureContainerClient.hpp"
 #include "AVEVA/RocksDB/Plugin/Azure/Impl/BlobHelpers.hpp"
+#include "AVEVA/RocksDB/Plugin/Azure/Impl/LeaseLostException.hpp"
 #include "AVEVA/RocksDB/Plugin/Azure/Impl/PageBlob.hpp"
 #include "AVEVA/RocksDB/Plugin/Azure/Impl/StorageAccount.hpp"
 #include "AVEVA/RocksDB/Plugin/Core/FileCache.hpp"
@@ -657,41 +658,60 @@ void BlobFilesystemImpl::RenewLease(std::stop_token stopToken) {
                     needsRetry.push_back(&l);
                 }
 
-                // Attempt to renew all locks with retries
+                // Keep retrying until every lease is renewed. A lease that runs out of time makes Renew() throw,
+                // which stops the filesystem below; until then, transient failures (e.g. 500 OperationTimedOut) must
+                // not give up early because the next scheduled attempt may already be too late.
                 BOOST_LOG_SEV(*m_logger, severity_level::debug)
                     << "Attempting to renew " << needsRetry.size() << " leases";
-                int retries = 0;
-                while (needsRetry.size() > 0 && retries < 5 && !stopToken.stop_requested()) {
-                    std::erase_if(needsRetry, [this](const auto& client) -> bool {
+                int attempt = 0;
+                while (!needsRetry.empty() && !stopToken.stop_requested()) {
+                    ++attempt;
+                    std::erase_if(needsRetry, [this, attempt](const auto& client) -> bool {
                         try {
                             client->Renew();
+                            if (attempt > 1) {
+                                BOOST_LOG_SEV(*m_logger, severity_level::warning)
+                                    << "Renewed lease after " << attempt << " attempts";
+                            }
                             return true;
                         } catch (const ::Azure::Core::RequestFailedException& e) {
                             if (e.StatusCode == ::Azure::Core::Http::HttpStatusCode::Conflict) {
                                 BOOST_LOG_SEV(*m_logger, severity_level::error)
                                     << "Failed to renew lease due to conflict, lease might be expired: " << e.what();
                                 throw;
-                            } else {
-                                BOOST_LOG_SEV(*m_logger, severity_level::error)
-                                    << "Failed to renew lease: " << e.what();
                             }
+
+                            BOOST_LOG_SEV(*m_logger, severity_level::error)
+                                << "Failed to renew lease (attempt " << attempt << ", "
+                                << client->RemainingLeaseTime().count() << "ms remaining): " << e.what();
+                        } catch (const ::Azure::Core::OperationCancelledException& e) {
+                            BOOST_LOG_SEV(*m_logger, severity_level::error)
+                                << "Lease renewal attempt " << attempt << " timed out ("
+                                << client->RemainingLeaseTime().count() << "ms remaining): " << e.what();
                         }
 
                         return false;
                     });
 
-                    retries++;
-                    if (needsRetry.size() > 0) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    if (!needsRetry.empty()) {
+                        static const constexpr auto retrySleepInterval = std::chrono::milliseconds(100);
+                        const auto retryDeadline =
+                            std::chrono::steady_clock::now() + Configuration::LeaseRenewalRetryDelay;
+                        while (std::chrono::steady_clock::now() < retryDeadline && !stopToken.stop_requested()) {
+                            std::this_thread::sleep_for(retrySleepInterval);
+                        }
                     }
                 }
             }
         }
     } catch (const std::exception& e) {
-        BOOST_LOG_SEV(*m_logger, severity_level::fatal) << "Stopping renewal thread " << e.what();
+        BOOST_LOG_SEV(*m_logger, severity_level::fatal)
+            << "Stopping renewal thread; the filesystem can no longer guarantee exclusive access and must be reopened: "
+            << e.what();
         m_filesystemStopSource.request_stop();
     } catch (...) {
-        BOOST_LOG_SEV(*m_logger, severity_level::fatal) << "Stopping renewal thread";
+        BOOST_LOG_SEV(*m_logger, severity_level::fatal)
+            << "Stopping renewal thread; the filesystem can no longer guarantee exclusive access and must be reopened";
         m_filesystemStopSource.request_stop();
     }
 
@@ -702,7 +722,7 @@ void BlobFilesystemImpl::EnsureLiveness(const std::source_location location) con
     if (m_filesystemStopSource.stop_requested()) {
         BOOST_LOG_SEV(*m_logger, severity_level::fatal)
             << "Unable to ensure safe database access when attempting to call " << location.function_name();
-        throw std::runtime_error("Unable to ensure safe database access");
+        throw LeaseLostException("Unable to ensure safe database access: lock lease was lost");
     }
 }
 } // namespace AVEVA::RocksDB::Plugin::Azure::Impl

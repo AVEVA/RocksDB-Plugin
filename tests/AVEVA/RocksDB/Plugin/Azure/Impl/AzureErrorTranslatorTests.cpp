@@ -37,6 +37,14 @@ TEST(AzureErrorTranslatorTests, OtherStatusCodes_AreNotPathNotFound) {
     EXPECT_TRUE(AzureErrorTranslator::IOStatusFromError("x", HttpStatusCode::ServiceUnavailable).IsBusy());
 }
 
+TEST(AzureErrorTranslatorTests, LeaseLost_IsFencedAndNotRetryable) {
+    const auto status = AzureErrorTranslator::LeaseLost("lease lost");
+
+    // Consumers detect a lost lease via IsIOFenced() to know the database must be reopened
+    EXPECT_TRUE(status.IsIOFenced());
+    EXPECT_FALSE(status.GetRetryable());
+}
+
 TEST(AzureErrorTranslatorTests, ReadableFile_BlobDeletedDuringRead_ReturnsPathNotFound) {
     // Arrange
     auto blobClient = std::make_shared<BlobClientMock>();
