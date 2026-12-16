@@ -27,10 +27,20 @@ namespace AVEVA::RocksDB::Plugin::Azure::Impl
             std::shared_ptr<boost::log::sources::severity_logger_mt<boost::log::trivial::severity_level>> logger,
             std::string fileName);
         bool Lock();
+        /// <summary>
+        /// Renews the lease. The request is bounded by the smaller of <paramref name="attemptTimeout"/> and the
+        /// lease time remaining, so a slow request fails fast and leaves room for another attempt instead of
+        /// silently outliving the lease.
+        /// </summary>
+        /// <exception cref="std::runtime_error">The lease was not acquired or has already expired.</exception>
+        /// <exception cref="::Azure::Core::OperationCancelledException">The attempt exceeded its deadline.</exception>
+        /// <exception cref="::Azure::Core::RequestFailedException">The service rejected the renewal.</exception>
+        void Renew(std::chrono::milliseconds attemptTimeout) const;
         void Renew() const;
         void Unlock();
 
         [[nodiscard]] std::chrono::seconds TimeSinceLastRenewal() const;
+        [[nodiscard]] std::chrono::milliseconds RemainingLeaseTime() const;
         [[nodiscard]] bool HasExceededLeaseLength() const;
 
         void unlink();

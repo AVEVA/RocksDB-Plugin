@@ -4,6 +4,7 @@
 #include "AVEVA/RocksDB/Plugin/Azure/BlobFilesystem.hpp"
 #include "AVEVA/RocksDB/Plugin/Azure/AzureErrorTranslator.hpp"
 #include "AVEVA/RocksDB/Plugin/Azure/Impl/Configuration.hpp"
+#include "AVEVA/RocksDB/Plugin/Azure/Impl/LeaseLostException.hpp"
 #include "AVEVA/RocksDB/Plugin/Azure/Directory.hpp"
 #include "AVEVA/RocksDB/Plugin/Azure/LockFile.hpp"
 #include "AVEVA/RocksDB/Plugin/Azure/Logger.hpp"
@@ -77,6 +78,8 @@ rocksdb::IOStatus BlobFilesystem::NewSequentialFile(const std::string& f, const 
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, f);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -94,6 +97,8 @@ rocksdb::IOStatus BlobFilesystem::NewRandomAccessFile(const std::string& f, cons
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, f);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -112,6 +117,8 @@ rocksdb::IOStatus BlobFilesystem::NewWritableFile(const std::string& f, const ro
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, f);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -130,6 +137,8 @@ rocksdb::IOStatus BlobFilesystem::ReopenWritableFile(const std::string& fname, c
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, fname);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -149,6 +158,8 @@ rocksdb::IOStatus BlobFilesystem::ReuseWritableFile(const std::string& fname, co
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, fname);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -167,6 +178,8 @@ rocksdb::IOStatus BlobFilesystem::NewRandomRWFile(const std::string& fname, cons
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, fname);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -189,6 +202,8 @@ rocksdb::IOStatus BlobFilesystem::NewDirectory(const std::string& name, const ro
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, name);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -208,6 +223,8 @@ rocksdb::IOStatus BlobFilesystem::FileExists(const std::string& f, const rocksdb
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, f);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -224,6 +241,8 @@ rocksdb::IOStatus BlobFilesystem::GetChildren(const std::string& dir, const rock
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, dir);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -248,6 +267,8 @@ rocksdb::IOStatus BlobFilesystem::GetChildrenFileAttributes(const std::string& d
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, dir);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -267,6 +288,8 @@ rocksdb::IOStatus BlobFilesystem::DeleteFile(const std::string& f, const rocksdb
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, f);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -284,6 +307,8 @@ rocksdb::IOStatus BlobFilesystem::Truncate(const std::string& fname, size_t size
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, fname);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -314,6 +339,8 @@ rocksdb::IOStatus BlobFilesystem::DeleteDir(const std::string& d, const rocksdb:
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, d);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -332,6 +359,8 @@ rocksdb::IOStatus BlobFilesystem::GetFileSize(const std::string& f, const rocksd
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, f);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -348,6 +377,8 @@ rocksdb::IOStatus BlobFilesystem::GetFileModificationTime(const std::string& fna
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, fname);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -371,6 +402,8 @@ rocksdb::IOStatus BlobFilesystem::RenameFile(const std::string& s, const std::st
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, s + " -> " + t);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -407,6 +440,8 @@ rocksdb::IOStatus BlobFilesystem::LockFile(const std::string& f, const rocksdb::
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, f);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -431,6 +466,8 @@ rocksdb::IOStatus BlobFilesystem::UnlockFile(rocksdb::FileLock* l, const rocksdb
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());
@@ -453,6 +490,8 @@ rocksdb::IOStatus BlobFilesystem::NewLogger(const std::string& fname, const rock
     } catch (const ::Azure::Core::RequestFailedException& ex) {
         LogRequestFailed(ex, fname);
         return AzureErrorTranslator::IOStatusFromError(ex.Message, ex.StatusCode);
+    } catch (const Impl::LeaseLostException& ex) {
+        return AzureErrorTranslator::LeaseLost(ex.what());
     } catch (const std::exception& ex) {
         BOOST_LOG_SEV(*m_logger, error) << ex.what();
         return rocksdb::IOStatus::IOError(ex.what());

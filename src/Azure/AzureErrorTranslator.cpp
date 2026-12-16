@@ -9,6 +9,10 @@ rocksdb::IOStatus AzureErrorTranslator::PathNotFound(const std::string& context)
     return rocksdb::status_to_io_status(rocksdb::Status::NotFound(rocksdb::Status::SubCode::kPathNotFound, context));
 }
 
+rocksdb::IOStatus AzureErrorTranslator::LeaseLost(const std::string& context) {
+    return rocksdb::IOStatus::IOFenced(context);
+}
+
 rocksdb::IOStatus AzureErrorTranslator::IOStatusFromError(const std::string& context,
                                                           const ::Azure::Core::Http::HttpStatusCode& statusCode) {
     using ::Azure::Core::Http::HttpStatusCode;
